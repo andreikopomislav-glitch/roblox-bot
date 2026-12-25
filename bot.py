@@ -7,7 +7,7 @@ from PIL import Image
 import pytesseract
 import re
 
-pytesseract.pytesseract.tesseract_cmd = "D:\bots\tes\tesseract.exe"
+pytesseract.pytesseract.tesseract_cmd = "D:\bots\tes\tesseract"
 
 TOKEN = os.environ["TOKEN"]
 
