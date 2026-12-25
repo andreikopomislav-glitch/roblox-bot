@@ -3,7 +3,7 @@ import discord
 from discord.ext import commands
 import aiohttp
 import io
-from PIL import Image
+from PIL import Image, ImageOps, ImageEnhance
 import pytesseract
 import re
 from datetime import datetime, timedelta, timezone
@@ -37,52 +37,55 @@ async def get_roblox_user(username: str):
             return user_id, name, profile
 
 def extract_possible_usernames(text: str):
+    # Основной поиск
     candidates = re.findall(r'\b[a-zA-Z0-9_]{3,20}\b', text)
     
+    # Дополнительно ищем длинные "баркоды" (много i, l, 1)
+    barcode_like = re.findall(r'[il1|I]{5,20}', text, re.IGNORECASE)
+    candidates.extend(barcode_like)
+
     blacklist = {
         "roblox", "username", "profile", "player", "level", "friends",
         "join", "play", "game", "server", "online", "offline", "avatar",
-        "inventory", "settings", "home", "catalog", "create", "messages"
+        "inventory", "settings", "home", "catalog", "create", "messages",
+        "health", "ping", "fps", "ms"
     }
     
     filtered = []
     for c in candidates:
         lower = c.lower()
-        if lower not in blacklist and not c.isdigit():
-            filtered.append(c)
+        if lower in blacklist:
+            continue
+        if c.isdigit():
+            continue
+        # Разрешаем даже очень "баркодные" ники
+        filtered.append(c)
     
+    # Убираем дубликаты, оставляем самые длинные первыми
     seen = set()
     result = []
     for name in sorted(filtered, key=len, reverse=True):
-        if name.lower() not in seen:
-            seen.add(name.lower())
+        key = name.lower()
+        if key not in seen:
+            seen.add(key)
             result.append(name)
-    return result[:8]
-
-def get_msk_timestamp(time_str: str):
-    """Принимает время в формате ЧЧ:ММ и возвращает Discord timestamp по МСК"""
-    try:
-        hour, minute = map(int, time_str.split(":"))
-    except:
-        return None
-
-    # Текущее время в UTC
-    now_utc = datetime.now(timezone.utc)
     
-    # МСК = UTC+3
-    msk_tz = timezone(timedelta(hours=3))
-    now_msk = now_utc.astimezone(msk_tz)
+    return result[:12]  # Берём чуть больше кандидатов
 
-    # Создаём время на сегодня в МСК
-    target = now_msk.replace(hour=hour, minute=minute, second=0, microsecond=0)
-
-    # Если время уже прошло — берём завтра
-    if target <= now_msk:
-        target += timedelta(days=1)
-
-    # Переводим в Unix timestamp
-    unix = int(target.timestamp())
-    return f"<t:{unix}:F>"
+def preprocess_image(image: Image.Image) -> Image.Image:
+    """Улучшаем картинку для OCR, особенно для баркодов"""
+    # Конвертируем в ч/б
+    image = image.convert("L")
+    
+    # Увеличиваем контраст
+    enhancer = ImageEnhance.Contrast(image)
+    image = enhancer.enhance(2.0)
+    
+    # Немного увеличиваем резкость
+    enhancer = ImageEnhance.Sharpness(image)
+    image = enhancer.enhance(2.0)
+    
+    return image
 
 @bot.event
 async def on_ready():
@@ -94,7 +97,7 @@ async def cmds(ctx):
     embed = discord.Embed(title="Список команд бота", color=0x00A2FF)
     embed.add_field(name="!lookup", value="Скриншот + `!lookup` — найти игрока", inline=False)
     embed.add_field(name="!banformat ник", value="Формат бана по нику", inline=False)
-    embed.add_field(name="!warning user type of abuse count", value="Пример: `!warning username macro w1` или `package w1`", inline=False)
+    embed.add_field(name="!warning user type of abuse count", value="Пример: `!warning ник macro 2` или `package 3`", inline=False)
     embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом (МСК)", inline=False)
     embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом (МСК)", inline=False)
     embed.add_field(name="!cmds", value="Этот список", inline=False)
@@ -127,7 +130,6 @@ Clip everything with performance stats enabled.
 Hosters: 
 
 **Note: Those who aren't able to clip or clipping without performance stats enabled will not get qualified for the tryouts finals.**"""
-
     await ctx.send(text)
 
 @bot.command(name="battleroyales")
@@ -161,8 +163,24 @@ async def battleroyales(ctx, time: str = None):
 Hosters:
 
 Good luck."""
-
     await ctx.send(text)
+
+def get_msk_timestamp(time_str: str):
+    try:
+        hour, minute = map(int, time_str.split(":"))
+    except:
+        return None
+
+    now_utc = datetime.now(timezone.utc)
+    msk_tz = timezone(timedelta(hours=3))
+    now_msk = now_utc.astimezone(msk_tz)
+
+    target = now_msk.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now_msk:
+        target += timedelta(days=1)
+
+    unix = int(target.timestamp())
+    return f"<t:{unix}:F>"
 
 @bot.command(name="warning")
 async def warning(ctx, username: str = None, warn_type: str = None, level: str = None):
@@ -211,34 +229,37 @@ async def warning(ctx, username: str = None, warn_type: str = None, level: str =
 @bot.command(name="lookup")
 async def lookup(ctx):
     if not ctx.message.attachments:
-        await ctx.reply("Please upload a screenshot together with the command `!lookup`")
+        await ctx.reply("Прикрепи скриншот вместе с командой `!lookup`")
         return
 
     attachment = ctx.message.attachments[0]
     if not attachment.content_type or not attachment.content_type.startswith("image/"):
-        await ctx.reply("That doesn't look like an image.")
+        await ctx.reply("Это не похоже на изображение.")
         return
 
     img_bytes = await attachment.read()
     image = Image.open(io.BytesIO(img_bytes))
 
+    # Улучшаем картинку перед OCR
+    image = preprocess_image(image)
+
     try:
-        text = pytesseract.image_to_string(image)
+        text = pytesseract.image_to_string(image, config="--psm 6")
     except Exception as e:
-        await ctx.reply(f"OCR failed: `{e}`\nMake sure Tesseract is installed.")
+        await ctx.reply(f"OCR failed: `{e}`")
         return
 
     if not text.strip():
-        await ctx.reply("Couldn't read any text from the image.")
+        await ctx.reply("Не удалось прочитать текст со скриншота.")
         return
 
     candidates = extract_possible_usernames(text)
 
     if not candidates:
-        await ctx.reply("No possible usernames found in the screenshot.")
+        await ctx.reply("Не нашёл возможных никнеймов на скриншоте.")
         return
 
-    await ctx.reply(f"Found possible usernames: `{', '.join(candidates)}`\nLooking them up...")
+    await ctx.reply(f"Возможные ники: `{', '.join(candidates)}`\nИщу...")
 
     found = []
     for name in candidates:
@@ -247,7 +268,7 @@ async def lookup(ctx):
             found.append(result)
 
     if not found:
-        await ctx.reply("None of the detected names matched a real Roblox account.")
+        await ctx.reply("Ни один из найденных ников не совпал с реальным аккаунтом Roblox.")
         return
 
     embeds = []
@@ -281,12 +302,12 @@ async def lookup(ctx):
 @bot.command(name="banformat")
 async def banformat(ctx, username: str = None):
     if not username:
-        await ctx.reply("Usage: `!banformat UsernameHere`")
+        await ctx.reply("Использование: `!banformat UsernameHere`")
         return
 
     result = await get_roblox_user(username)
     if not result:
-        await ctx.reply(f"Could not find Roblox user `{username}`")
+        await ctx.reply(f"Не нашёл пользователя `{username}`")
         return
 
     user_id, name, profile = result
