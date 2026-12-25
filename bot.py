@@ -91,6 +91,36 @@ class ChoiceView(discord.ui.View):
             await self.message.edit(content="Время вышло, введи команду ещё раз.", view=None)
 
 
+class ActionButton(discord.ui.Button):
+    def __init__(self, label: str, value: str, action):
+        super().__init__(label=label, style=discord.ButtonStyle.primary)
+        self.value = value
+        self.action = action
+
+    async def callback(self, interaction: discord.Interaction):
+        self.view.stop()
+        await self.action(interaction, self.value)
+
+
+class ButtonsView(discord.ui.View):
+    def __init__(self, author_id: int, options, action):
+        super().__init__(timeout=120)
+        self.author_id = author_id
+        self.message = None
+        for label, value in options:
+            self.add_item(ActionButton(label, value, action))
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("Эти кнопки не для тебя.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self):
+        if self.message:
+            await self.message.edit(content="Время вышло, введи команду ещё раз.", view=None)
+
+
 # ---------- Вспомогательные функции ----------
 
 async def get_roblox_user(username: str):
@@ -251,10 +281,11 @@ async def on_ready():
 async def cmds(ctx):
     embed = discord.Embed(title="Список команд бота", color=0x00A2FF)
     embed.add_field(name="!lookup", value="Скриншот + `!lookup` — найти возможные ники", inline=False)
-    embed.add_field(name="!ban ник", value="Выдаёт полный формат бана по нику", inline=False)
+    embed.add_field(name="!banformat ник", value="Выдаёт полный формат бана по нику", inline=False)
     embed.add_field(name="!warning username macro w1", value="Пример: `!warning ник macro w1`", inline=False)
     embed.add_field(name="!mute id правило count", value="Пример: `!mute 123456789012345678 9 1`", inline=False)
-    embed.add_field(name="!reprimand count [@user]", value="Пример: `!reprimand 1 @user`, причина выбирается кнопкой", inline=False)
+    embed.add_field(name="!reprimand id [счет]", value="Выговор, причина выбирается кнопкой", inline=False)
+    embed.add_field(name="!reprimand w id", value="Предупреждение", inline=False)
     embed.add_field(name="!demotion", value="Шаблон Demotion", inline=False)
     embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом", inline=False)
     embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом", inline=False)
@@ -341,22 +372,49 @@ async def mute(ctx, user: discord.User, rule: int, count: int):
     view.message = await ctx.reply(f"Правило {rule}: выбери наказание", view=view)
 
 
-@bot.command(name="reprimand")
-async def reprimand(ctx, count: int, user: discord.User = None):
-    if count not in (1, 2, 3):
-        await ctx.reply("Count должен быть `1`, `2` или `3`")
+async def ask_reason(ctx, make_text):
+    """Показывает кнопки с причинами и после нажатия отправляет формат."""
+    async def on_reason(interaction: discord.Interaction, reason: str):
+        await interaction.response.defer()
+        await interaction.message.delete()
+        # Новое сообщение, чтобы человеку пришло уведомление
+        await interaction.channel.send(make_text(reason.lower()))
+
+    view = ButtonsView(ctx.author.id, [(r, r) for r in REPRIMAND_REASONS], on_reason)
+    view.message = await ctx.reply("Выбери причину:", view=view)
+
+
+@bot.group(name="reprimand", invoke_without_command=True)
+async def reprimand(ctx, user: discord.User, count: int = None):
+    if count is not None and count not in (1, 2, 3):
+        await ctx.reply("Счет должен быть `1`, `2` или `3`")
         return
 
-    def make_text(reason):
-        text = ""
-        if user:
-            text += f"`Staff` - {user.mention}\n"
-        text += f"`Reason` - **{reason}**\n`Warn` - **{count}/3**"
-        return text
+    def make_text(reason, number):
+        return f"# REPRIMAND {user.mention}\n> `Reason: {reason}`\n{number}/3"
 
-    options = [(reason, reason) for reason in REPRIMAND_REASONS]
-    view = ChoiceView(ctx.author.id, options, make_text)
+    if count is not None:
+        await ask_reason(ctx, lambda reason: make_text(reason, count))
+        return
+
+    # Счет не указан: после причины спрашиваем его кнопками
+    async def on_reason(interaction: discord.Interaction, reason: str):
+        async def on_count(second: discord.Interaction, number: str):
+            await second.response.defer()
+            await second.message.delete()
+            await second.channel.send(make_text(reason.lower(), number))
+
+        count_view = ButtonsView(ctx.author.id, [(f"{n}/3", n) for n in "123"], on_count)
+        count_view.message = interaction.message
+        await interaction.response.edit_message(content="Какой это выговор по счету?", view=count_view)
+
+    view = ButtonsView(ctx.author.id, [(r, r) for r in REPRIMAND_REASONS], on_reason)
     view.message = await ctx.reply("Выбери причину:", view=view)
+
+
+@reprimand.command(name="w")
+async def reprimand_warning(ctx, user: discord.User):
+    await ask_reason(ctx, lambda reason: f"# WARNING {user.mention}\n> `Reason: {reason}`")
 
 
 @mute.error
@@ -368,9 +426,10 @@ async def mute_error(ctx, error):
 
 
 @reprimand.error
+@reprimand_warning.error
 async def reprimand_error(ctx, error):
     if isinstance(error, (commands.MissingRequiredArgument, commands.BadArgument)):
-        await ctx.reply("Использование: `!reprimand count [@user]`\nПример: `!reprimand 1 @user`")
+        await ctx.reply("Использование: `!reprimand id [счет]` или `!reprimand w id`\nПример: `!reprimand 123456789012345678 1`")
     else:
         raise error
 
@@ -504,7 +563,7 @@ async def lookup(ctx):
 
     text = "**Возможные ники:**\n" + "\n".join(f"`{name}`" for name in candidates)
     text += "\n\n**Что увидел OCR:**\n```\n" + all_text[:900].strip() + "\n```"
-    text += "\n\nЧтобы получить формат — `!ban ник`"
+    text += "\n\nЧтобы получить формат — `!banformat ник`"
     await ctx.reply(text)
 
 
@@ -518,7 +577,7 @@ async def ask(ctx, question: str):
     try:
         answer = await bot.wait_for("message", check=check, timeout=60)
     except asyncio.TimeoutError:
-        await ctx.send("Время вышло, введи `!ban` ещё раз.")
+        await ctx.send("Время вышло, введи `!banformat` ещё раз.")
         return None
 
     # Новая команда или слово "отмена" прерывают вопросы
@@ -528,10 +587,10 @@ async def ask(ctx, question: str):
     return text
 
 
-@bot.command(name="ban")
-async def ban(ctx, username: str = None):
+@bot.command(name="banformat")
+async def banformat(ctx, username: str = None):
     if not username:
-        await ctx.reply("Использование: `!ban ник`")
+        await ctx.reply("Использование: `!banformat ник`")
         return
 
     result = await get_roblox_user(username)
