@@ -7,6 +7,8 @@ from PIL import Image
 import pytesseract
 import re
 
+pytesseract.pytesseract.tesseract_cmd = "D:\bots\tes\tesseract.exe"
+
 TOKEN = os.environ["TOKEN"]
 
 intents = discord.Intents.default()
