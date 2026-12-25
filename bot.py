@@ -1,7 +1,7 @@
 import os
 import asyncio
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 import aiohttp
 import io
 from PIL import Image, ImageOps, ImageEnhance
@@ -16,6 +16,13 @@ TOKEN = os.environ["TOKEN"]
 intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+# ---------- Настройки каналов команд ----------
+
+# Через сколько после первой команды канал пересоздаётся
+RECREATE_AFTER = timedelta(hours=5)
+# Удаляются ТОЛЬКО каналы с именем cmds-число
+CMDS_CHANNEL = re.compile(r"^cmds-(\d+)$")
 
 # ---------- Настройки наказаний ----------
 
@@ -178,6 +185,61 @@ def get_msk_timestamp(time_str: str):
     if target <= now_msk:
         target += timedelta(days=1)
     return f"<t:{int(target.timestamp())}:F>"
+
+
+# ---------- Автоочистка ----------
+
+def is_command_message(message: discord.Message):
+    if message.author.bot or not message.content.startswith("!"):
+        return False
+    parts = message.content[1:].split()
+    return bool(parts) and bot.get_command(parts[0]) is not None
+
+
+async def has_old_command(channel: discord.TextChannel):
+    cutoff = discord.utils.utcnow() - RECREATE_AFTER
+    async for message in channel.history(limit=None, before=cutoff, oldest_first=True):
+        if is_command_message(message):
+            return True
+    return False
+
+
+@tasks.loop(minutes=5)
+async def clear_command_channels():
+    for guild in bot.guilds:
+        channels = [c for c in guild.text_channels if CMDS_CHANNEL.match(c.name)]
+        try:
+            if not channels:
+                if guild.me.guild_permissions.manage_channels:
+                    await guild.create_text_channel("cmds-1")
+                continue
+
+            number = max(int(CMDS_CHANNEL.match(c.name).group(1)) for c in channels)
+
+            for channel in channels:
+                perms = channel.permissions_for(guild.me)
+                if not (perms.view_channel and perms.read_message_history and perms.manage_channels):
+                    continue
+                if await has_old_command(channel):
+                    number += 1
+                    # Копия сохраняет категорию и права доступа
+                    new_channel = await channel.clone(name=f"cmds-{number}")
+                    await new_channel.edit(position=channel.position)
+                    await channel.delete()
+        except discord.HTTPException as e:
+            print(f"Ошибка с каналами команд на {guild.name}: {e}")
+
+
+@clear_command_channels.before_loop
+async def before_clear():
+    await bot.wait_until_ready()
+
+
+async def setup_hook():
+    clear_command_channels.start()
+
+
+bot.setup_hook = setup_hook
 
 
 # ---------- События ----------
