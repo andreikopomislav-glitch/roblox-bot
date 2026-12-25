@@ -1,13 +1,13 @@
 import os
+import asyncio
 import discord
 from discord.ext import commands
 import aiohttp
 import io
-from PIL import Image, ImageOps, ImageEnhance, ImageFilter
+from PIL import Image, ImageOps, ImageEnhance
 import pytesseract
 import re
 from datetime import datetime, timedelta, timezone
-from itertools import product
 
 pytesseract.pytesseract.tesseract_cmd = "/usr/bin/tesseract"
 
@@ -16,6 +16,75 @@ TOKEN = os.environ["TOKEN"]
 intents = discord.Intents.default()
 intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+# ---------- Настройки наказаний ----------
+
+# Правила с одним наказанием
+FIXED_PUNISHMENTS = {
+    3: "Blacklist",
+    4: "Blacklist",
+    7: "1 day mute",
+    8: "1 day mute",
+    9: "1 day mute",
+    10: "Blacklist (server and game)",
+    12: "1 hour mute",
+}
+
+# Правила, где наказание выбирается кнопкой: (текст на кнопке, наказание)
+CHOICE_PUNISHMENTS = {
+    1: [("1 hour", "1 hour mute"), ("1 day", "1 day mute"), ("7 days", "7 day mute")],
+    2: [("5 сообщений", "1 hour mute"), ("15 сообщений", "1 day mute"), ("30 сообщений", "7 day mute")],
+    5: [("1 hour", "1 hour mute"), ("Blacklist", "Blacklist")],
+    6: [("1 day", "1 day mute"), ("7 days", "7 day mute")],
+    11: [("1 hour", "1 hour mute"), ("1 day", "1 day mute"), ("7 days", "7 day mute"), ("Blacklist", "Blacklist")],
+}
+
+REPRIMAND_REASONS = [
+    "Inaction",
+    "Addressing players informally",
+    "Unprofessionalism",
+    "Insulting staff",
+    "Bad attitude towards staff",
+    "Speaking other language than the ticket's language",
+    "Insulting players",
+    "Bad attitude towards players",
+    "Admin abuse",
+]
+
+
+# ---------- Кнопки ----------
+
+class ChoiceButton(discord.ui.Button):
+    def __init__(self, label: str, value: str):
+        super().__init__(label=label, style=discord.ButtonStyle.primary)
+        self.value = value
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(content=self.view.make_text(self.value), view=None)
+        self.view.stop()
+
+
+class ChoiceView(discord.ui.View):
+    def __init__(self, author_id: int, options, make_text):
+        super().__init__(timeout=120)
+        self.author_id = author_id
+        self.make_text = make_text
+        self.message = None
+        for label, value in options:
+            self.add_item(ChoiceButton(label, value))
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("Эти кнопки не для тебя.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self):
+        if self.message:
+            await self.message.edit(content="Время вышло, введи команду ещё раз.", view=None)
+
+
+# ---------- Вспомогательные функции ----------
 
 async def get_roblox_user(username: str):
     url = "https://users.roblox.com/v1/usernames/users"
@@ -34,50 +103,20 @@ async def get_roblox_user(username: str):
             user = data["data"][0]
             return user["id"], user["name"], f"https://www.roblox.com/users/{user['id']}/profile"
 
-def generate_barcode_variants(name: str):
-    if len(name) < 5:
-        return [name]
-    
-    if not re.match(r'^[il1IL|]+$', name):
-        return [name]
-    
-    variants = set()
-    chars = []
-    for c in name.lower():
-        if c in "il1|":
-            chars.append(["i", "l", "1"])
-        else:
-            chars.append([c])
-    
-    for combo in product(*chars):
-        variant = "".join(combo)
-        variants.add(variant)
-        if len(variants) >= 12:
-            break
-    
-    return list(variants)
 
 def extract_possible_usernames(text: str):
-    candidates = set()
-    
-    for match in re.findall(r'[a-zA-Z0-9_]{3,20}', text):
-        candidates.add(match)
-    
-    for match in re.findall(r'[il1IL|]{5,20}', text):
-        candidates.add(match)
-        for v in generate_barcode_variants(match):
-            candidates.add(v)
-    
+    candidates = set(re.findall(r'[a-zA-Z0-9_]{3,20}', text))
+
     blacklist = {
         "roblox", "username", "profile", "player", "level", "friends", "join",
         "play", "game", "server", "online", "offline", "avatar", "inventory",
         "settings", "home", "catalog", "create", "messages", "health", "ping",
         "fps", "ms", "kills", "deaths", "score"
     }
-    
+
     result = []
     seen = set()
-    
+
     for name in sorted(candidates, key=len, reverse=True):
         lower = name.lower()
         if lower in blacklist or name.isdigit() or lower in seen:
@@ -86,48 +125,70 @@ def extract_possible_usernames(text: str):
             continue
         seen.add(lower)
         result.append(name)
-    
+
     return result[:15]
+
 
 def get_image_variants(image: Image.Image):
     variants = []
-    
+
     # Увеличиваем картинку
     w, h = image.size
     image = image.resize((int(w * 2.5), int(h * 2.5)), Image.LANCZOS)
-    
+
     gray = image.convert("L")
-    
+
     contrast = ImageEnhance.Contrast(gray).enhance(3.0)
     variants.append(contrast)
-    
+
     bw1 = contrast.point(lambda x: 0 if x < 130 else 255, "1").convert("L")
     variants.append(bw1)
-    
+
     bw2 = gray.point(lambda x: 0 if x < 150 else 255, "1").convert("L")
     variants.append(bw2)
-    
+
     variants.append(ImageOps.invert(contrast))
-    
+
     return variants
 
+
+def run_ocr(img_bytes: bytes):
+    original = Image.open(io.BytesIO(img_bytes))
+    all_text = ""
+    configs = ["--psm 6", "--psm 7", "--psm 11", "--psm 13"]
+
+    for img in get_image_variants(original):
+        for config in configs:
+            try:
+                all_text += " " + pytesseract.image_to_string(img, config=config)
+            except Exception:
+                continue
+
+    return all_text
+
+
 def get_msk_timestamp(time_str: str):
+    msk_tz = timezone(timedelta(hours=3))
+    now_msk = datetime.now(msk_tz)
     try:
         hour, minute = map(int, time_str.split(":"))
-    except:
+        target = now_msk.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    except ValueError:
         return None
-    now_utc = datetime.now(timezone.utc)
-    msk_tz = timezone(timedelta(hours=3))
-    now_msk = now_utc.astimezone(msk_tz)
-    target = now_msk.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if target <= now_msk:
         target += timedelta(days=1)
     return f"<t:{int(target.timestamp())}:F>"
+
+
+# ---------- События ----------
 
 @bot.event
 async def on_ready():
     print(f"Logged in as {bot.user} (ID: {bot.user.id})")
     print("------")
+
+
+# ---------- Команды ----------
 
 @bot.command(name="cmds")
 async def cmds(ctx):
@@ -135,10 +196,90 @@ async def cmds(ctx):
     embed.add_field(name="!lookup", value="Скриншот + `!lookup` — найти возможные ники", inline=False)
     embed.add_field(name="!banformat ник", value="Выдаёт полный формат бана по нику", inline=False)
     embed.add_field(name="!warning username macro w1", value="Пример: `!warning ник macro w1`", inline=False)
+    embed.add_field(name="!mute id правило count", value="Пример: `!mute 123456789012345678 9 1`", inline=False)
+    embed.add_field(name="!reprimand count [@user]", value="Пример: `!reprimand 1 @user`, причина выбирается кнопкой", inline=False)
+    embed.add_field(name="!demotion", value="Шаблон Demotion", inline=False)
     embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом", inline=False)
     embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом", inline=False)
     embed.add_field(name="!cmds", value="Этот список", inline=False)
     await ctx.reply(embed=embed)
+
+
+@bot.command(name="mute")
+async def mute(ctx, user: discord.User, rule: int, count: int):
+    if rule not in range(1, 13):
+        await ctx.reply("Правило должно быть от 1 до 12")
+        return
+    if count not in range(1, 7):
+        await ctx.reply("Count должен быть от 1 до 6 (6-й мут = blacklist)")
+        return
+
+    def make_text(punishment):
+        return (
+            f"`Username` - **{discord.utils.escape_markdown(user.name)}**\n"
+            f"`Discord` - **{user.id}**\n"
+            f"`Reason` - **Breaking Rule Nr {rule}**\n"
+            f"`Punishment` - **{punishment}**\n"
+            f"`Count` - **{count}/5**"
+        )
+
+    # Больше 5 мутов = blacklist (на 5-е правило это может не распространяться)
+    if count > 5 and rule not in (5, 10):
+        await ctx.reply(make_text("Blacklist"))
+        return
+
+    if rule in FIXED_PUNISHMENTS:
+        await ctx.reply(make_text(FIXED_PUNISHMENTS[rule]))
+        return
+
+    view = ChoiceView(ctx.author.id, CHOICE_PUNISHMENTS[rule], make_text)
+    view.message = await ctx.reply(f"Правило {rule}: выбери наказание", view=view)
+
+
+@bot.command(name="reprimand")
+async def reprimand(ctx, count: int, user: discord.User = None):
+    if count not in (1, 2, 3):
+        await ctx.reply("Count должен быть `1`, `2` или `3`")
+        return
+
+    def make_text(reason):
+        text = ""
+        if user:
+            text += f"`Staff` - {user.mention}\n"
+        text += f"`Reason` - **{reason}**\n`Warn` - **{count}/3**"
+        return text
+
+    options = [(reason, reason) for reason in REPRIMAND_REASONS]
+    view = ChoiceView(ctx.author.id, options, make_text)
+    view.message = await ctx.reply("Выбери причину:", view=view)
+
+
+@mute.error
+async def mute_error(ctx, error):
+    if isinstance(error, (commands.MissingRequiredArgument, commands.BadArgument)):
+        await ctx.reply("Использование: `!mute id правило count`\nПример: `!mute 123456789012345678 9 1`")
+    else:
+        raise error
+
+
+@reprimand.error
+async def reprimand_error(ctx, error):
+    if isinstance(error, (commands.MissingRequiredArgument, commands.BadArgument)):
+        await ctx.reply("Использование: `!reprimand count [@user]`\nПример: `!reprimand 1 @user`")
+    else:
+        raise error
+
+
+@bot.command(name="demotion")
+async def demotion(ctx):
+    text = (
+        "# DEMOTION\n"
+        "> `Reason: max reprimands`\n"
+        "> `Old rank:`\n"
+        "> `New rank:`"
+    )
+    await ctx.send(text)
+
 
 @bot.command(name="tryouts")
 async def tryouts(ctx, time: str = None):
@@ -166,6 +307,7 @@ Hosters:
 
 **Note: Those who aren't able to clip or clipping without performance stats enabled will not get qualified for the tryouts finals.**"""
     await ctx.send(text)
+
 
 @bot.command(name="battleroyales")
 async def battleroyales(ctx, time: str = None):
@@ -198,6 +340,7 @@ Hosters:
 Good luck."""
     await ctx.send(text)
 
+
 @bot.command(name="warning")
 async def warning(ctx, username: str = None, warn_type: str = None, level: str = None):
     if not username or not warn_type or not level:
@@ -228,6 +371,7 @@ async def warning(ctx, username: str = None, warn_type: str = None, level: str =
     text += f"\nProfile: {profile}"
     await ctx.reply(text)
 
+
 @bot.command(name="lookup")
 async def lookup(ctx):
     if not ctx.message.attachments:
@@ -240,18 +384,8 @@ async def lookup(ctx):
         return
 
     img_bytes = await attachment.read()
-    original = Image.open(io.BytesIO(img_bytes))
-
-    all_text = ""
-    configs = ["--psm 6", "--psm 7", "--psm 11", "--psm 13"]
-
-    for img in get_image_variants(original):
-        for config in configs:
-            try:
-                text = pytesseract.image_to_string(img, config=config)
-                all_text += " " + text
-            except:
-                continue
+    # OCR в отдельном потоке, чтобы бот не зависал
+    all_text = await asyncio.to_thread(run_ocr, img_bytes)
 
     if not all_text.strip():
         await ctx.reply("Не удалось прочитать текст.")
@@ -267,6 +401,7 @@ async def lookup(ctx):
     text += "\n\n**Что увидел OCR:**\n```\n" + all_text[:900].strip() + "\n```"
     text += "\n\nЧтобы получить формат — `!banformat ник`"
     await ctx.reply(text)
+
 
 @bot.command(name="banformat")
 async def banformat(ctx, username: str = None):
@@ -288,5 +423,6 @@ async def banformat(ctx, username: str = None):
         f"Profile: {profile}"
     )
     await ctx.reply(text)
+
 
 bot.run(TOKEN)
