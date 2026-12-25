@@ -447,19 +447,19 @@ Good luck."""
 
 
 @bot.command(name="warning")
-async def warning(ctx, username: str = None, warn_type: str = None, level: str = None):
-    if not username or not warn_type or not level:
-        await ctx.reply("Использование: `!warning ник тип уровень`\nПример: `!warning Player123 macro w1`")
+async def warning(ctx, username: str = None, warn_type: str = None, count: str = None):
+    if not username or not warn_type or not count:
+        await ctx.reply("Использование: `!warning ник тип счет`\nПример: `!warning Player123 macro w1`")
         return
 
     warn_type = warn_type.lower()
-    level = level.lower().replace("w", "")
+    count = count.lower().replace("w", "")
 
     if warn_type not in ["macro", "package"]:
         await ctx.reply("Тип должен быть `macro` или `package`")
         return
-    if level not in ["1", "2", "3"]:
-        await ctx.reply("Уровень должен быть `1`, `2` или `3`")
+    if count not in ["1", "2", "3"]:
+        await ctx.reply("Счет варнинга (какой по счету) должен быть `1`, `2` или `3`")
         return
 
     result = await get_roblox_user(username)
@@ -468,13 +468,13 @@ async def warning(ctx, username: str = None, warn_type: str = None, level: str =
         return
 
     user_id, name, profile = result
-    violation = f"{'Macro' if warn_type == 'macro' else 'Package'} Abuse W{level}"
+    violation = f"{'Macro' if warn_type == 'macro' else 'Package'} Abuse W{count}"
 
     text = f"`Username` - **{name}**\n`User ID` - **{user_id}**\n`Violation` - **{violation}**\n"
-    if level == "3":
+    if count == "3":
         text += "`Duration` - **5 days**\n"
-    text += f"\nProfile: {profile}"
     await ctx.reply(text)
+    await ctx.send(profile)
 
 
 @bot.command(name="lookup")
@@ -508,6 +508,26 @@ async def lookup(ctx):
     await ctx.reply(text)
 
 
+async def ask(ctx, question: str):
+    """Задаёт вопрос и ждёт ответ от автора команды в том же канале."""
+    await ctx.reply(question)
+
+    def check(m):
+        return m.author == ctx.author and m.channel == ctx.channel and bool(m.content.strip())
+
+    try:
+        answer = await bot.wait_for("message", check=check, timeout=60)
+    except asyncio.TimeoutError:
+        await ctx.send("Время вышло, введи `!ban` ещё раз.")
+        return None
+
+    # Новая команда или слово "отмена" прерывают вопросы
+    text = answer.content.strip()
+    if text.startswith("!") or text.lower() == "отмена":
+        return None
+    return text
+
+
 @bot.command(name="ban")
 async def ban(ctx, username: str = None):
     if not username:
@@ -520,14 +540,26 @@ async def ban(ctx, username: str = None):
         return
 
     user_id, name, profile = result
+
+    reason = await ask(ctx, "Какая причина? (например `lock`)")
+    if reason is None:
+        return
+    duration = await ask(ctx, "На сколько дней бан? (например `27`)")
+    if duration is None:
+        return
+
+    # Число превращается в дни, текст (например permanent) остаётся как есть
+    if duration.isdecimal():
+        duration = f"{duration} {'day' if int(duration) == 1 else 'days'}"
+
     text = (
         f"`Username` - **{name}**\n"
         f"`User ID` - **{user_id}**\n"
-        f"`Violation` - **[violation]**\n"
-        f"`Duration` - **[duration]**\n\n"
-        f"Profile: {profile}"
+        f"`Violation` - **{reason}**\n"
+        f"`Duration` - **{duration}**"
     )
-    await ctx.reply(text)
+    await ctx.send(text, allowed_mentions=discord.AllowedMentions.none())
+    await ctx.send(profile)
 
 
 bot.run(TOKEN)
