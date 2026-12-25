@@ -6,6 +6,7 @@ import io
 from PIL import Image
 import pytesseract
 import re
+from datetime import datetime, timedelta, timezone
 
 pytesseract.pytesseract.tesseract_cmd = "/usr/bin/tesseract"
 
@@ -58,22 +59,19 @@ def extract_possible_usernames(text: str):
             result.append(name)
     return result[:8]
 
-@bot.event
-async def on_ready():
-    print(f"Logged in as {bot.user} (ID: {bot.user.id})")
-    print("------")
+def get_msk_timestamp(time_str: str):
+    """Принимает время в формате ЧЧ:ММ и возвращает Discord timestamp по МСК"""
+    try:
+        hour, minute = map(int, time_str.split(":"))
+    except:
+        return None
 
-@bot.command(name="cmds")
-async def cmds(ctx):
-    embed = discord.Embed(
-        title="Список команд бота",
-        color=0x00A2FF
-    )
-    embed.add_field(
-        name="!lookup",
-        value="Прикрепи скриншот + напиши `!lookup`\nБот найдёт ник и выдаст профиль + формат",
-        inline=False
-    )
-    embed.add_field(
-        name="!banformat никнейм",
-        value="Пример: `!banformat RobloxUser123`\nГотовый
+    # Текущее время в UTC
+    now_utc = datetime.now(timezone.utc)
+    
+    # МСК = UTC+3
+    msk_tz = timezone(timedelta(hours=3))
+    now_msk = now_utc.astimezone(msk_tz)
+
+    # Создаём время на сегодня в МСК
+    target = now_msk.replace(hour=hour, minute=
