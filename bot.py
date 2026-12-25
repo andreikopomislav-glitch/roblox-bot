@@ -95,8 +95,8 @@ async def cmds(ctx):
     embed.add_field(name="!lookup", value="Скриншот + `!lookup` — найти игрока", inline=False)
     embed.add_field(name="!banformat ник", value="Формат бана по нику", inline=False)
     embed.add_field(name="!warning ник тип уровень", value="`!warning ник macro 2` или `package 3`", inline=False)
-    embed.add_field(name="!tryouts 16:00", value="Шаблон Tryouts с таймстемпом (МСК)", inline=False)
-    embed.add_field(name="!battleroyales 16:00", value="Шаблон Battle Royales с таймстемпом (МСК)", inline=False)
+    embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом (МСК)", inline=False)
+    embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом (МСК)", inline=False)
     embed.add_field(name="!cmds", value="Этот список", inline=False)
     await ctx.reply(embed=embed)
 
