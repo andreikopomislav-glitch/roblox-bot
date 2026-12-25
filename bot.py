@@ -3,10 +3,11 @@ import discord
 from discord.ext import commands
 import aiohttp
 import io
-from PIL import Image, ImageOps, ImageEnhance
+from PIL import Image, ImageOps, ImageEnhance, ImageFilter
 import pytesseract
 import re
 from datetime import datetime, timedelta, timezone
+from itertools import product
 
 pytesseract.pytesseract.tesseract_cmd = "/usr/bin/tesseract"
 
@@ -31,61 +32,93 @@ async def get_roblox_user(username: str):
             if not data.get("data"):
                 return None
             user = data["data"][0]
-            user_id = user["id"]
-            name = user["name"]
-            profile = f"https://www.roblox.com/users/{user_id}/profile"
-            return user_id, name, profile
+            return user["id"], user["name"], f"https://www.roblox.com/users/{user['id']}/profile"
+
+def generate_barcode_variants(name: str):
+    """Генерирует варианты баркодного ника (i/l/1)"""
+    if len(name) < 5:
+        return [name]
+    
+    # Только если имя выглядит как баркод
+    if not re.match(r'^[il1IL|]+$', name):
+        return [name]
+    
+    variants = set()
+    chars = []
+    for c in name.lower():
+        if c in "il1|":
+            chars.append(["i", "l", "1"])
+        else:
+            chars.append([c])
+    
+    # Ограничиваем количество вариантов
+    for combo in product(*chars):
+        variant = "".join(combo)
+        variants.add(variant)
+        if len(variants) >= 15:
+            break
+    
+    return list(variants)
 
 def extract_possible_usernames(text: str):
-    # Основной поиск
-    candidates = re.findall(r'\b[a-zA-Z0-9_]{3,20}\b', text)
+    candidates = set()
     
-    # Дополнительно ищем длинные "баркоды" (много i, l, 1)
-    barcode_like = re.findall(r'[il1|I]{5,20}', text, re.IGNORECASE)
-    candidates.extend(barcode_like)
-
+    # Обычные ники
+    for match in re.findall(r'[a-zA-Z0-9_]{3,20}', text):
+        candidates.add(match)
+    
+    # Баркоды
+    for match in re.findall(r'[il1IL|]{4,20}', text):
+        candidates.add(match)
+        for v in generate_barcode_variants(match):
+            candidates.add(v)
+    
     blacklist = {
-        "roblox", "username", "profile", "player", "level", "friends",
-        "join", "play", "game", "server", "online", "offline", "avatar",
-        "inventory", "settings", "home", "catalog", "create", "messages",
-        "health", "ping", "fps", "ms"
+        "roblox", "username", "profile", "player", "level", "friends", "join",
+        "play", "game", "server", "online", "offline", "avatar", "inventory",
+        "settings", "home", "catalog", "create", "messages", "health", "ping",
+        "fps", "ms", "kills", "deaths", "score"
     }
     
-    filtered = []
-    for c in candidates:
-        lower = c.lower()
-        if lower in blacklist:
-            continue
-        if c.isdigit():
-            continue
-        # Разрешаем даже очень "баркодные" ники
-        filtered.append(c)
-    
-    # Убираем дубликаты, оставляем самые длинные первыми
-    seen = set()
     result = []
-    for name in sorted(filtered, key=len, reverse=True):
-        key = name.lower()
-        if key not in seen:
-            seen.add(key)
-            result.append(name)
+    seen = set()
     
-    return result[:12]  # Берём чуть больше кандидатов
+    # Сначала длинные
+    for name in sorted(candidates, key=len, reverse=True):
+        lower = name.lower()
+        if lower in blacklist or name.isdigit() or lower in seen:
+            continue
+        seen.add(lower)
+        result.append(name)
+    
+    return result[:15]
 
-def preprocess_image(image: Image.Image) -> Image.Image:
-    """Улучшаем картинку для OCR, особенно для баркодов"""
-    # Конвертируем в ч/б
-    image = image.convert("L")
+def get_image_variants(image: Image.Image):
+    """Создаём несколько версий картинки для лучшего OCR"""
+    variants = []
     
-    # Увеличиваем контраст
-    enhancer = ImageEnhance.Contrast(image)
-    image = enhancer.enhance(2.0)
+    # Оригинал в ч/б
+    gray = image.convert("L")
+    variants.append(gray)
     
-    # Немного увеличиваем резкость
-    enhancer = ImageEnhance.Sharpness(image)
-    image = enhancer.enhance(2.0)
+    # Высокий контраст
+    contrast = ImageEnhance.Contrast(gray).enhance(2.5)
+    variants.append(contrast)
     
-    return image
+    # Инвертированная
+    inverted = ImageOps.invert(gray)
+    variants.append(inverted)
+    
+    # Ещё более резкая
+    sharp = ImageEnhance.Sharpness(contrast).enhance(2.0)
+    variants.append(sharp)
+    
+    # С небольшим размытием + контраст (иногда помогает)
+    blurred = gray.filter(ImageFilter.MedianFilter(size=3))
+    blurred = ImageEnhance.Contrast(blurred).enhance(2.0)
+    variants.append(blurred)
+    
+    return variants
 
 @bot.event
 async def on_ready():
@@ -97,9 +130,9 @@ async def cmds(ctx):
     embed = discord.Embed(title="Список команд бота", color=0x00A2FF)
     embed.add_field(name="!lookup", value="Скриншот + `!lookup` — найти игрока", inline=False)
     embed.add_field(name="!banformat ник", value="Формат бана по нику", inline=False)
-    embed.add_field(name="!warning user type of abuse count", value="Пример: `!warning ник macro 2` или `package 3`", inline=False)
-    embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом (МСК)", inline=False)
-    embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом (МСК)", inline=False)
+    embed.add_field(name="!warning user type of abuse count", value="Пример: `!warning ник macro 2`", inline=False)
+    embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом", inline=False)
+    embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом", inline=False)
     embed.add_field(name="!cmds", value="Этот список", inline=False)
     await ctx.reply(embed=embed)
 
@@ -108,12 +141,10 @@ async def tryouts(ctx, time: str = None):
     if not time:
         await ctx.reply("Использование: `!tryouts 16:00`")
         return
-
     timestamp = get_msk_timestamp(time)
     if not timestamp:
         await ctx.reply("Неправильный формат времени. Пример: `16:00`")
         return
-
     text = f"""# STAR TRYOUTS AT {timestamp} ⭐
 
 ## RULES:
@@ -137,12 +168,10 @@ async def battleroyales(ctx, time: str = None):
     if not time:
         await ctx.reply("Использование: `!battleroyales 16:00`")
         return
-
     timestamp = get_msk_timestamp(time)
     if not timestamp:
         await ctx.reply("Неправильный формат времени. Пример: `16:00`")
         return
-
     text = f"""# BATTLEROYALES AT {timestamp} ⭐
 
 ## RULES:
@@ -170,25 +199,18 @@ def get_msk_timestamp(time_str: str):
         hour, minute = map(int, time_str.split(":"))
     except:
         return None
-
     now_utc = datetime.now(timezone.utc)
     msk_tz = timezone(timedelta(hours=3))
     now_msk = now_utc.astimezone(msk_tz)
-
     target = now_msk.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if target <= now_msk:
         target += timedelta(days=1)
-
-    unix = int(target.timestamp())
-    return f"<t:{unix}:F>"
+    return f"<t:{int(target.timestamp())}:F>"
 
 @bot.command(name="warning")
 async def warning(ctx, username: str = None, warn_type: str = None, level: str = None):
     if not username or not warn_type or not level:
-        await ctx.reply(
-            "Использование:\n`!warning никнейм тип уровень`\n\n"
-            "Примеры:\n`!warning Player123 macro 1`\n`!warning Player123 package 3`"
-        )
+        await ctx.reply("Использование: `!warning ник тип уровень`\nПример: `!warning Player123 macro 2`")
         return
 
     warn_type = warn_type.lower()
@@ -197,121 +219,104 @@ async def warning(ctx, username: str = None, warn_type: str = None, level: str =
     if warn_type not in ["macro", "package"]:
         await ctx.reply("Тип должен быть `macro` или `package`")
         return
-
     if level not in ["1", "2", "3"]:
         await ctx.reply("Уровень должен быть `1`, `2` или `3`")
         return
 
     result = await get_roblox_user(username)
     if not result:
-        await ctx.reply(f"Не нашёл пользователя `{username}`")
+        await ctx.reply(f"Не нашёл `{username}`")
         return
 
     user_id, name, profile = result
+    violation = f"{'Macro' if warn_type == 'macro' else 'Package'} Abuse W{level}"
 
-    if warn_type == "macro":
-        violation = f"Macro Abuse W{level}"
-    else:
-        violation = f"Package Abuse W{level}"
-
-    text = (
-        f"`Username` - **{name}**\n"
-        f"`User ID` - **{user_id}**\n"
-        f"`Violation` - **{violation}**\n"
-    )
-
+    text = f"`Username` - **{name}**\n`User ID` - **{user_id}**\n`Violation` - **{violation}**\n"
     if level == "3":
-        text += f"`Duration` - **5 days**\n"
-
+        text += "`Duration` - **5 days**\n"
     text += f"\nProfile: {profile}"
     await ctx.reply(text)
 
 @bot.command(name="lookup")
 async def lookup(ctx):
     if not ctx.message.attachments:
-        await ctx.reply("Прикрепи скриншот вместе с командой `!lookup`")
+        await ctx.reply("Прикрепи скриншот + `!lookup`")
         return
 
     attachment = ctx.message.attachments[0]
     if not attachment.content_type or not attachment.content_type.startswith("image/"):
-        await ctx.reply("Это не похоже на изображение.")
+        await ctx.reply("Это не изображение.")
         return
 
     img_bytes = await attachment.read()
-    image = Image.open(io.BytesIO(img_bytes))
+    original = Image.open(io.BytesIO(img_bytes))
 
-    # Улучшаем картинку перед OCR
-    image = preprocess_image(image)
+    all_text = ""
+    configs = ["--psm 6", "--psm 7", "--psm 11", "--psm 13"]
 
-    try:
-        text = pytesseract.image_to_string(image, config="--psm 6")
-    except Exception as e:
-        await ctx.reply(f"OCR failed: `{e}`")
+    for img in get_image_variants(original):
+        for config in configs:
+            try:
+                text = pytesseract.image_to_string(img, config=config)
+                all_text += " " + text
+            except:
+                continue
+
+    if not all_text.strip():
+        await ctx.reply("Не удалось прочитать текст.")
         return
 
-    if not text.strip():
-        await ctx.reply("Не удалось прочитать текст со скриншота.")
-        return
-
-    candidates = extract_possible_usernames(text)
+    candidates = extract_possible_usernames(all_text)
 
     if not candidates:
-        await ctx.reply("Не нашёл возможных никнеймов на скриншоте.")
+        await ctx.reply("Не нашёл возможных ников.")
         return
 
-    await ctx.reply(f"Возможные ники: `{', '.join(candidates)}`\nИщу...")
+    await ctx.reply(f"Кандидаты: `{', '.join(candidates[:10])}`\nИщу...")
 
     found = []
+    checked = set()
+
     for name in candidates:
+        lower = name.lower()
+        if lower in checked:
+            continue
+        checked.add(lower)
+
         result = await get_roblox_user(name)
         if result:
             found.append(result)
 
     if not found:
-        await ctx.reply("Ни один из найденных ников не совпал с реальным аккаунтом Roblox.")
+        await ctx.reply("Ни один ник не совпал с реальным аккаунтом.")
         return
 
-    embeds = []
-    for user_id, username, profile in found:
-        embed = discord.Embed(
-            title=f"Found: {username}",
-            url=profile,
-            color=0x00A2FF
-        )
+    for i, (user_id, username, profile) in enumerate(found):
+        embed = discord.Embed(title=f"Found: {username}", url=profile, color=0x00A2FF)
         embed.add_field(name="Profile", value=f"[Click here]({profile})", inline=False)
         embed.add_field(name="User ID", value=str(user_id), inline=True)
         embed.add_field(
-            name="Ban Format (copy)",
-            value=(
-                f"```\n"
-                f"`Username` - **{username}**\n"
-                f"`User ID` - **{user_id}**\n"
-                f"`Violation` - **[violation]**\n"
-                f"`Duration` - **[duration]**\n"
-                f"```"
-            ),
+            name="Ban Format",
+            value=f"```\n`Username` - **{username}**\n`User ID` - **{user_id}**\n`Violation` - **[violation]**\n`Duration` - **[duration]**\n```",
             inline=False
         )
-        embeds.append(embed)
-
-    await ctx.reply(embed=embeds[0])
-    if len(embeds) > 1:
-        for emb in embeds[1:]:
-            await ctx.send(embed=emb)
+        if i == 0:
+            await ctx.reply(embed=embed)
+        else:
+            await ctx.send(embed=embed)
 
 @bot.command(name="banformat")
 async def banformat(ctx, username: str = None):
     if not username:
-        await ctx.reply("Использование: `!banformat UsernameHere`")
+        await ctx.reply("Использование: `!banformat ник`")
         return
 
     result = await get_roblox_user(username)
     if not result:
-        await ctx.reply(f"Не нашёл пользователя `{username}`")
+        await ctx.reply(f"Не нашёл `{username}`")
         return
 
     user_id, name, profile = result
-
     text = (
         f"`Username` - **{name}**\n"
         f"`User ID` - **{user_id}**\n"
