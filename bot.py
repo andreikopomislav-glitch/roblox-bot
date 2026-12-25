@@ -94,32 +94,63 @@ def extract_possible_usernames(text: str):
     return result[:15]
 
 def get_image_variants(image: Image.Image):
-    """Создаём несколько версий картинки для лучшего OCR"""
     variants = []
     
-    # Оригинал в ч/б
     gray = image.convert("L")
-    variants.append(gray)
     
-    # Высокий контраст
-    contrast = ImageEnhance.Contrast(gray).enhance(2.5)
+    # Обычный контраст
+    contrast = ImageEnhance.Contrast(gray).enhance(2.8)
     variants.append(contrast)
     
-    # Инвертированная
-    inverted = ImageOps.invert(gray)
+    # Очень жёсткий чёрно-белый порог (хорошо для баркодов)
+    threshold = contrast.point(lambda x: 0 if x < 140 else 255, "1")
+    variants.append(threshold.convert("L"))
+    
+    # Инверсия
+    inverted = ImageOps.invert(contrast)
     variants.append(inverted)
     
-    # Ещё более резкая
-    sharp = ImageEnhance.Sharpness(contrast).enhance(2.0)
-    variants.append(sharp)
-    
-    # С небольшим размытием + контраст (иногда помогает)
-    blurred = gray.filter(ImageFilter.MedianFilter(size=3))
-    blurred = ImageEnhance.Contrast(blurred).enhance(2.0)
-    variants.append(blurred)
+    # Ещё один порог
+    threshold2 = gray.point(lambda x: 0 if x < 160 else 255, "1")
+    variants.append(threshold2.convert("L"))
     
     return variants
 
+def extract_possible_usernames(text: str):
+    candidates = set()
+    
+    # Обычные ники
+    for match in re.findall(r'[a-zA-Z0-9_]{3,20}', text):
+        candidates.add(match)
+    
+    # Баркоды (много i/l/1)
+    for match in re.findall(r'[il1IL|]{5,20}', text):
+        candidates.add(match)
+        for v in generate_barcode_variants(match):
+            candidates.add(v)
+    
+    blacklist = {
+        "roblox", "username", "profile", "player", "level", "friends", "join",
+        "play", "game", "server", "online", "offline", "avatar", "inventory",
+        "settings", "home", "catalog", "create", "messages", "health", "ping",
+        "fps", "ms", "kills", "deaths", "score", "edui", "blun"
+    }
+    
+    result = []
+    seen = set()
+    
+    for name in sorted(candidates, key=len, reverse=True):
+        lower = name.lower()
+        if lower in blacklist or name.isdigit() or lower in seen:
+            continue
+        # Отсекаем совсем уж мусорные
+        if len(set(lower)) <= 2 and len(name) < 8:
+            continue
+        seen.add(lower)
+        result.append(name)
+    
+    return result[:12]
+    
 @bot.event
 async def on_ready():
     print(f"Logged in as {bot.user} (ID: {bot.user.id})")
