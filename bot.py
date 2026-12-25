@@ -41,4 +41,39 @@ def extract_possible_usernames(text: str):
     blacklist = {
         "roblox", "username", "profile", "player", "level", "friends",
         "join", "play", "game", "server", "online", "offline", "avatar",
-        "inventory", "settings", "home
+        "inventory", "settings", "home", "catalog", "create", "messages"
+    }
+    
+    filtered = []
+    for c in candidates:
+        lower = c.lower()
+        if lower not in blacklist and not c.isdigit():
+            filtered.append(c)
+    
+    seen = set()
+    result = []
+    for name in sorted(filtered, key=len, reverse=True):
+        if name.lower() not in seen:
+            seen.add(name.lower())
+            result.append(name)
+    return result[:8]
+
+@bot.event
+async def on_ready():
+    print(f"Logged in as {bot.user} (ID: {bot.user.id})")
+    print("------")
+
+@bot.command(name="cmds")
+async def cmds(ctx):
+    embed = discord.Embed(
+        title="Список команд бота",
+        color=0x00A2FF
+    )
+    embed.add_field(
+        name="!lookup",
+        value="Прикрепи скриншот + напиши `!lookup`\nБот найдёт ник и выдаст профиль + формат",
+        inline=False
+    )
+    embed.add_field(
+        name="!banformat никнейм",
+        value="Пример: `!banformat RobloxUser123`\nГотовый
