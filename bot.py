@@ -94,7 +94,7 @@ async def cmds(ctx):
     embed = discord.Embed(title="Список команд бота", color=0x00A2FF)
     embed.add_field(name="!lookup", value="Скриншот + `!lookup` — найти игрока", inline=False)
     embed.add_field(name="!banformat ник", value="Формат бана по нику", inline=False)
-    embed.add_field(name="!warning user type of abuse count", value="Пример: `!warning ник macro 2` или `package 3`", inline=False)
+    embed.add_field(name="!warning user type of abuse count", value="Пример: `!warning username macro w1` или `package w1`", inline=False)
     embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом (МСК)", inline=False)
     embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом (МСК)", inline=False)
     embed.add_field(name="!cmds", value="Этот список", inline=False)
