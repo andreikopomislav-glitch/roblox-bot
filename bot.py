@@ -129,4 +129,30 @@ async def lookup(ctx):
         embeds.append(embed)
 
     await ctx.reply(embed=embeds[0])
-    if len
+    if len(embeds) > 1:
+        for emb in embeds[1:]:
+            await ctx.send(embed=emb)
+
+@bot.command(name="banformat")
+async def banformat(ctx, username: str = None):
+    if not username:
+        await ctx.reply("Usage: `!banformat UsernameHere`")
+        return
+
+    result = await get_roblox_user(username)
+    if not result:
+        await ctx.reply(f"Could not find Roblox user `{username}`")
+        return
+
+    user_id, name, profile = result
+
+    text = (
+        f"`Username` - **{name}**\n"
+        f"`User ID` - **{user_id}**\n"
+        f"`Violation` - **[violation]**\n"
+        f"`Duration` - **[duration]**\n\n"
+        f"Profile: {profile}"
+    )
+    await ctx.reply(text)
+
+bot.run(TOKEN)
