@@ -204,17 +204,37 @@ def run_ocr(img_bytes: bytes):
     return all_text
 
 
-def get_msk_timestamp(time_str: str):
-    msk_tz = timezone(timedelta(hours=3))
-    now_msk = datetime.now(msk_tz)
+def get_msk_time(time_str: str, days: int = 0):
+    """Время по МСК: сегодня (days=0) или завтра (days=1)."""
+    now_msk = datetime.now(timezone(timedelta(hours=3)))
     try:
         hour, minute = map(int, time_str.split(":"))
         target = now_msk.replace(hour=hour, minute=minute, second=0, microsecond=0)
     except ValueError:
         return None
-    if target <= now_msk:
-        target += timedelta(days=1)
-    return f"<t:{int(target.timestamp())}:F>"
+    return target + timedelta(days=days)
+
+
+async def ask_day(ctx, time_str: str, make_text):
+    today = get_msk_time(time_str)
+    if today is None:
+        await ctx.reply("Неправильный формат времени. Пример: `16:00`")
+        return
+
+    async def on_day(interaction: discord.Interaction, days: str):
+        target = get_msk_time(time_str, int(days))
+        timestamp = f"<t:{int(target.timestamp())}:F>"
+        await interaction.response.defer()
+        await interaction.message.delete()
+        await interaction.channel.send(make_text(timestamp))
+
+    view = ButtonsView(ctx.author.id, [("Today", "0"), ("Tomorrow", "1")], on_day)
+    question = "Which day?"
+    # Если это время сегодня уже прошло, кнопка Today недоступна
+    if today <= datetime.now(timezone.utc):
+        view.children[0].disabled = True
+        question += " (this time has already passed today)"
+    view.message = await ctx.reply(question, view=view)
 
 
 # ---------- Автоочистка ----------
@@ -445,16 +465,8 @@ async def demotion(ctx):
     await ctx.send(text)
 
 
-@bot.command(name="tryouts")
-async def tryouts(ctx, time: str = None):
-    if not time:
-        await ctx.reply("Использование: `!tryouts 16:00`")
-        return
-    timestamp = get_msk_timestamp(time)
-    if not timestamp:
-        await ctx.reply("Неправильный формат времени. Пример: `16:00`")
-        return
-    text = f"""# STAR TRYOUTS AT {timestamp} ⭐
+def tryouts_text(timestamp: str):
+    return f"""# STAR TRYOUTS AT {timestamp} ⭐
 
 ## RULES:
 No Full-Black Avatars.
@@ -470,19 +482,18 @@ Clip everything with performance stats enabled.
 Hosters: 
 
 **Note: Those who aren't able to clip or clipping without performance stats enabled will not get qualified for the tryouts finals.**"""
-    await ctx.send(text)
 
 
-@bot.command(name="battleroyales")
-async def battleroyales(ctx, time: str = None):
+@bot.command(name="tryouts")
+async def tryouts(ctx, time: str = None):
     if not time:
-        await ctx.reply("Использование: `!battleroyales 16:00`")
+        await ctx.reply("Использование: `!tryouts 16:00`")
         return
-    timestamp = get_msk_timestamp(time)
-    if not timestamp:
-        await ctx.reply("Неправильный формат времени. Пример: `16:00`")
-        return
-    text = f"""# BATTLEROYALES AT {timestamp} ⭐
+    await ask_day(ctx, time, tryouts_text)
+
+
+def battleroyales_text(timestamp: str):
+    return f"""# BATTLEROYALES AT {timestamp} ⭐
 
 ## RULES:
 1. Do not macro around the map.
@@ -502,7 +513,14 @@ async def battleroyales(ctx, time: str = None):
 Hosters:
 
 Good luck."""
-    await ctx.send(text)
+
+
+@bot.command(name="battleroyales")
+async def battleroyales(ctx, time: str = None):
+    if not time:
+        await ctx.reply("Использование: `!battleroyales 16:00`")
+        return
+    await ask_day(ctx, time, battleroyales_text)
 
 
 @bot.command(name="warning")
