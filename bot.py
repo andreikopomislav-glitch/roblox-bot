@@ -35,11 +35,9 @@ async def get_roblox_user(username: str):
             return user["id"], user["name"], f"https://www.roblox.com/users/{user['id']}/profile"
 
 def generate_barcode_variants(name: str):
-    """Генерирует варианты баркодного ника (i/l/1)"""
     if len(name) < 5:
         return [name]
     
-    # Только если имя выглядит как баркод
     if not re.match(r'^[il1IL|]+$', name):
         return [name]
     
@@ -51,11 +49,10 @@ def generate_barcode_variants(name: str):
         else:
             chars.append([c])
     
-    # Ограничиваем количество вариантов
     for combo in product(*chars):
         variant = "".join(combo)
         variants.add(variant)
-        if len(variants) >= 15:
+        if len(variants) >= 12:
             break
     
     return list(variants)
@@ -63,12 +60,10 @@ def generate_barcode_variants(name: str):
 def extract_possible_usernames(text: str):
     candidates = set()
     
-    # Обычные ники
     for match in re.findall(r'[a-zA-Z0-9_]{3,20}', text):
         candidates.add(match)
     
-    # Баркоды
-    for match in re.findall(r'[il1IL|]{4,20}', text):
+    for match in re.findall(r'[il1IL|]{5,20}', text):
         candidates.add(match)
         for v in generate_barcode_variants(match):
             candidates.add(v)
@@ -83,10 +78,11 @@ def extract_possible_usernames(text: str):
     result = []
     seen = set()
     
-    # Сначала длинные
     for name in sorted(candidates, key=len, reverse=True):
         lower = name.lower()
         if lower in blacklist or name.isdigit() or lower in seen:
+            continue
+        if len(set(lower)) <= 2 and len(name) < 7:
             continue
         seen.add(lower)
         result.append(name)
@@ -95,62 +91,35 @@ def extract_possible_usernames(text: str):
 
 def get_image_variants(image: Image.Image):
     variants = []
-    
     gray = image.convert("L")
     
-    # Обычный контраст
     contrast = ImageEnhance.Contrast(gray).enhance(2.8)
     variants.append(contrast)
     
-    # Очень жёсткий чёрно-белый порог (хорошо для баркодов)
     threshold = contrast.point(lambda x: 0 if x < 140 else 255, "1")
     variants.append(threshold.convert("L"))
     
-    # Инверсия
     inverted = ImageOps.invert(contrast)
     variants.append(inverted)
     
-    # Ещё один порог
     threshold2 = gray.point(lambda x: 0 if x < 160 else 255, "1")
     variants.append(threshold2.convert("L"))
     
     return variants
 
-def extract_possible_usernames(text: str):
-    candidates = set()
-    
-    # Обычные ники
-    for match in re.findall(r'[a-zA-Z0-9_]{3,20}', text):
-        candidates.add(match)
-    
-    # Баркоды (много i/l/1)
-    for match in re.findall(r'[il1IL|]{5,20}', text):
-        candidates.add(match)
-        for v in generate_barcode_variants(match):
-            candidates.add(v)
-    
-    blacklist = {
-        "roblox", "username", "profile", "player", "level", "friends", "join",
-        "play", "game", "server", "online", "offline", "avatar", "inventory",
-        "settings", "home", "catalog", "create", "messages", "health", "ping",
-        "fps", "ms", "kills", "deaths", "score", "edui", "blun"
-    }
-    
-    result = []
-    seen = set()
-    
-    for name in sorted(candidates, key=len, reverse=True):
-        lower = name.lower()
-        if lower in blacklist or name.isdigit() or lower in seen:
-            continue
-        # Отсекаем совсем уж мусорные
-        if len(set(lower)) <= 2 and len(name) < 8:
-            continue
-        seen.add(lower)
-        result.append(name)
-    
-    return result[:12]
-    
+def get_msk_timestamp(time_str: str):
+    try:
+        hour, minute = map(int, time_str.split(":"))
+    except:
+        return None
+    now_utc = datetime.now(timezone.utc)
+    msk_tz = timezone(timedelta(hours=3))
+    now_msk = now_utc.astimezone(msk_tz)
+    target = now_msk.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= now_msk:
+        target += timedelta(days=1)
+    return f"<t:{int(target.timestamp())}:F>"
+
 @bot.event
 async def on_ready():
     print(f"Logged in as {bot.user} (ID: {bot.user.id})")
@@ -159,8 +128,8 @@ async def on_ready():
 @bot.command(name="cmds")
 async def cmds(ctx):
     embed = discord.Embed(title="Список команд бота", color=0x00A2FF)
-    embed.add_field(name="!lookup", value="Скриншот + `!lookup` — найти игрока", inline=False)
-    embed.add_field(name="!banformat ник", value="Формат бана по нику", inline=False)
+    embed.add_field(name="!lookup", value="Скриншот + `!lookup` — найти возможные ники", inline=False)
+    embed.add_field(name="!banformat ник", value="Выдаёт полный формат бана по нику", inline=False)
     embed.add_field(name="!warning user type of abuse count", value="Пример: `!warning ник macro 2`", inline=False)
     embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом", inline=False)
     embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом", inline=False)
@@ -224,19 +193,6 @@ Hosters:
 
 Good luck."""
     await ctx.send(text)
-
-def get_msk_timestamp(time_str: str):
-    try:
-        hour, minute = map(int, time_str.split(":"))
-    except:
-        return None
-    now_utc = datetime.now(timezone.utc)
-    msk_tz = timezone(timedelta(hours=3))
-    now_msk = now_utc.astimezone(msk_tz)
-    target = now_msk.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if target <= now_msk:
-        target += timedelta(days=1)
-    return f"<t:{int(target.timestamp())}:F>"
 
 @bot.command(name="warning")
 async def warning(ctx, username: str = None, warn_type: str = None, level: str = None):
@@ -303,38 +259,10 @@ async def lookup(ctx):
         await ctx.reply("Не нашёл возможных ников.")
         return
 
-    await ctx.reply(f"Кандидаты: `{', '.join(candidates[:10])}`\nИщу...")
-
-    found = []
-    checked = set()
-
-    for name in candidates:
-        lower = name.lower()
-        if lower in checked:
-            continue
-        checked.add(lower)
-
-        result = await get_roblox_user(name)
-        if result:
-            found.append(result)
-
-    if not found:
-        await ctx.reply("Ни один ник не совпал с реальным аккаунтом.")
-        return
-
-    for i, (user_id, username, profile) in enumerate(found):
-        embed = discord.Embed(title=f"Found: {username}", url=profile, color=0x00A2FF)
-        embed.add_field(name="Profile", value=f"[Click here]({profile})", inline=False)
-        embed.add_field(name="User ID", value=str(user_id), inline=True)
-        embed.add_field(
-            name="Ban Format",
-            value=f"```\n`Username` - **{username}**\n`User ID` - **{user_id}**\n`Violation` - **[violation]**\n`Duration` - **[duration]**\n```",
-            inline=False
-        )
-        if i == 0:
-            await ctx.reply(embed=embed)
-        else:
-            await ctx.send(embed=embed)
+    # Просто выводим все найденные ники одним сообщением
+    text = "**Возможные ники:**\n" + "\n".join(f"`{name}`" for name in candidates)
+    text += "\n\nЧтобы получить формат бана — напиши `!banformat ник`"
+    await ctx.reply(text)
 
 @bot.command(name="banformat")
 async def banformat(ctx, username: str = None):
