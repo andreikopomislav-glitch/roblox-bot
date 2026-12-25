@@ -91,19 +91,23 @@ def extract_possible_usernames(text: str):
 
 def get_image_variants(image: Image.Image):
     variants = []
+    
+    # Увеличиваем картинку
+    w, h = image.size
+    image = image.resize((int(w * 2.5), int(h * 2.5)), Image.LANCZOS)
+    
     gray = image.convert("L")
     
-    contrast = ImageEnhance.Contrast(gray).enhance(2.8)
+    contrast = ImageEnhance.Contrast(gray).enhance(3.0)
     variants.append(contrast)
     
-    threshold = contrast.point(lambda x: 0 if x < 140 else 255, "1")
-    variants.append(threshold.convert("L"))
+    bw1 = contrast.point(lambda x: 0 if x < 130 else 255, "1").convert("L")
+    variants.append(bw1)
     
-    inverted = ImageOps.invert(contrast)
-    variants.append(inverted)
+    bw2 = gray.point(lambda x: 0 if x < 150 else 255, "1").convert("L")
+    variants.append(bw2)
     
-    threshold2 = gray.point(lambda x: 0 if x < 160 else 255, "1")
-    variants.append(threshold2.convert("L"))
+    variants.append(ImageOps.invert(contrast))
     
     return variants
 
@@ -130,7 +134,7 @@ async def cmds(ctx):
     embed = discord.Embed(title="Список команд бота", color=0x00A2FF)
     embed.add_field(name="!lookup", value="Скриншот + `!lookup` — найти возможные ники", inline=False)
     embed.add_field(name="!banformat ник", value="Выдаёт полный формат бана по нику", inline=False)
-    embed.add_field(name="!warning user type of abuse count", value="Пример: `!warning username macro w1`", inline=False)
+    embed.add_field(name="!warning username macro w1", value="Пример: `!warning ник macro w1`", inline=False)
     embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом", inline=False)
     embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом", inline=False)
     embed.add_field(name="!cmds", value="Этот список", inline=False)
@@ -197,7 +201,7 @@ Good luck."""
 @bot.command(name="warning")
 async def warning(ctx, username: str = None, warn_type: str = None, level: str = None):
     if not username or not warn_type or not level:
-        await ctx.reply("Использование: `!warning ник тип уровень`\nПример: `!warning Player123 macro 2`")
+        await ctx.reply("Использование: `!warning ник тип уровень`\nПример: `!warning Player123 macro w1`")
         return
 
     warn_type = warn_type.lower()
@@ -259,9 +263,9 @@ async def lookup(ctx):
         await ctx.reply("Не нашёл возможных ников.")
         return
 
-    # Просто выводим все найденные ники одним сообщением
     text = "**Возможные ники:**\n" + "\n".join(f"`{name}`" for name in candidates)
-    text += "\n\nЧтобы получить формат бана — напиши `!banformat ник`"
+    text += "\n\n**Что увидел OCR:**\n```\n" + all_text[:900].strip() + "\n```"
+    text += "\n\nЧтобы получить формат — `!banformat ник`"
     await ctx.reply(text)
 
 @bot.command(name="banformat")
