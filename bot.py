@@ -19,10 +19,10 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 # ---------- Настройки каналов команд ----------
 
-# Через сколько после первой команды канал пересоздаётся
-RECREATE_AFTER = timedelta(hours=5)
-# Удаляются ТОЛЬКО каналы с именем cmds-число
-CMDS_CHANNEL = re.compile(r"^cmds-(\d+)$")
+# Через сколько после первой команды очищаются сообщения
+CLEAR_AFTER = timedelta(hours=5)
+# Автоочистка работает только в каналах cmds, cmds-1, cmds-2 и т.д.
+CMDS_CHANNEL = re.compile(r"^cmds(-\d+)?$")
 
 # ---------- Настройки наказаний ----------
 
@@ -197,37 +197,32 @@ def is_command_message(message: discord.Message):
 
 
 async def has_old_command(channel: discord.TextChannel):
-    cutoff = discord.utils.utcnow() - RECREATE_AFTER
+    cutoff = discord.utils.utcnow() - CLEAR_AFTER
     async for message in channel.history(limit=None, before=cutoff, oldest_first=True):
-        if is_command_message(message):
+        if not message.pinned and is_command_message(message):
             return True
     return False
+
+
+async def purge_channel(channel):
+    # Закреплённые сообщения остаются
+    await channel.purge(limit=None, check=lambda m: not m.pinned)
 
 
 @tasks.loop(minutes=5)
 async def clear_command_channels():
     for guild in bot.guilds:
-        channels = [c for c in guild.text_channels if CMDS_CHANNEL.match(c.name)]
-        try:
-            if not channels:
-                if guild.me.guild_permissions.manage_channels:
-                    await guild.create_text_channel("cmds-1")
+        for channel in guild.text_channels:
+            if not CMDS_CHANNEL.match(channel.name):
                 continue
-
-            number = max(int(CMDS_CHANNEL.match(c.name).group(1)) for c in channels)
-
-            for channel in channels:
-                perms = channel.permissions_for(guild.me)
-                if not (perms.view_channel and perms.read_message_history and perms.manage_channels):
-                    continue
+            perms = channel.permissions_for(guild.me)
+            if not (perms.view_channel and perms.read_message_history and perms.manage_messages):
+                continue
+            try:
                 if await has_old_command(channel):
-                    number += 1
-                    # Копия сохраняет категорию и права доступа
-                    new_channel = await channel.clone(name=f"cmds-{number}")
-                    await new_channel.edit(position=channel.position)
-                    await channel.delete()
-        except discord.HTTPException as e:
-            print(f"Ошибка с каналами команд на {guild.name}: {e}")
+                    await purge_channel(channel)
+            except discord.HTTPException as e:
+                print(f"Не удалось очистить #{channel.name}: {e}")
 
 
 @clear_command_channels.before_loop
@@ -263,8 +258,56 @@ async def cmds(ctx):
     embed.add_field(name="!demotion", value="Шаблон Demotion", inline=False)
     embed.add_field(name="!tryouts время МСК", value="Шаблон Tryouts с таймстемпом", inline=False)
     embed.add_field(name="!battleroyales время МСК", value="Шаблон Battle Royales с таймстемпом", inline=False)
+    embed.add_field(name="!clear", value="Очистить все сообщения в канале", inline=False)
     embed.add_field(name="!cmds", value="Этот список", inline=False)
     await ctx.reply(embed=embed)
+
+
+class ConfirmClearView(discord.ui.View):
+    def __init__(self, author_id: int):
+        super().__init__(timeout=30)
+        self.author_id = author_id
+        self.message = None
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message("Эти кнопки не для тебя.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Да, очистить", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="Очищаю...", view=None)
+        await purge_channel(interaction.channel)
+
+    @discord.ui.button(label="Отмена", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="Отменено.", view=None)
+
+    async def on_timeout(self):
+        if self.message:
+            await self.message.edit(content="Время вышло, чат не очищен.", view=None)
+
+
+@bot.command(name="clear")
+@commands.guild_only()
+@commands.has_permissions(manage_messages=True)
+@commands.bot_has_permissions(manage_messages=True, read_message_history=True)
+async def clear(ctx):
+    view = ConfirmClearView(ctx.author.id)
+    view.message = await ctx.reply("Удалить все сообщения в этом канале?", view=view)
+
+
+@clear.error
+async def clear_error(ctx, error):
+    if isinstance(error, commands.MissingPermissions):
+        await ctx.reply("Нужно право «Управлять сообщениями».")
+    elif isinstance(error, commands.BotMissingPermissions):
+        await ctx.reply("Дай боту права Manage Messages и Read Message History.")
+    else:
+        raise error
 
 
 @bot.command(name="mute")
